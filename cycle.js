@@ -9,6 +9,8 @@ const IDX = {
 const NOSE = 0;
 const MIN_VIS = 0.5, READY_FRAMES = 15, SMOOTH = 0.5, FRONT_RATIO = 0.45, SIDE_RATIO = 0.3;
 const deg = (r) => (r * 180) / Math.PI;
+// 설정의 조건은 ['측정값 이름', '>' 또는 '<', 기준값] 꼴의 데이터다. 코드가 아니라서 기준값만 바꿔 다시 돌려 볼 수 있다.
+const holds = (vals, [key, op, limit]) => (op === '>' ? vals[key] > limit : vals[key] < limit);
 
 function angleAt(a, b, c) {
   const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
@@ -95,7 +97,7 @@ export class CycleAnalyzer {
     const event = this.step(this.s, t);
     const c = this.cfg, x = this.s[c.main];
     return { tracked: true, viewBad: got.viewBad, side: this.side, sides: got.sides, m: this.s, phase: this.phase,
-      good: this.toward(x, c.reach) >= 0 && (!c.valid || c.valid(this.s)), event };
+      good: this.toward(x, c.reach) >= 0 && (!c.valid || holds(this.s, c.valid)), event };
   }
 
   // a 가 b 보다 힘쓰는 쪽으로 더 갔으면 양수
@@ -104,7 +106,7 @@ export class CycleAnalyzer {
   // 관절 좌표와 분리된 판정. m 은 측정값 묶음. 테스트는 여기에 값만 넣는다.
   step(m, t) {
     const c = this.cfg, x = m[c.main];
-    const ok = !c.valid || c.valid(m); // 이 종목 자세가 맞을 때만 진행으로 친다 (예: 프레스는 손이 어깨 위)
+    const ok = !c.valid || holds(m, c.valid); // 이 종목 자세가 맞을 때만 진행으로 친다 (예: 프레스는 손이 어깨 위)
     let event = null;
     if (!this.ready && ++this.readyCount >= READY_FRAMES) { this.ready = true; event = { type: 'ready' }; }
 
@@ -153,7 +155,7 @@ export class CycleAnalyzer {
     const c = this.cfg;
     if (this.toward(c.reach, r.ext) > 0) return c.partial;
     const v = this.view(r);
-    for (const [cue, test, late] of c.checks ?? []) if ((final || !late) && test(v)) return cue;
+    for (const [cue, key, op, limit, late] of c.checks ?? []) if ((final || !late) && holds(v, [key, op, limit])) return cue;
     return null;
   }
   record(r) {
@@ -162,7 +164,7 @@ export class CycleAnalyzer {
     return out;
   }
   finish(r, t) {
-    r.rec = { n: this.reps.length + 1, ...this.record(r), sec: +((t - r.start) / 1000).toFixed(1), cue: this.judge(r) };
+    r.rec = { n: this.reps.length + 1, at: Math.round(t), ...this.record(r), sec: +((t - r.start) / 1000).toFixed(1), cue: this.judge(r) };
     this.reps.push(r.rec);
     return { type: 'rep', rep: r.rec };
   }
@@ -173,14 +175,15 @@ export class CycleAnalyzer {
 // back: 이 선을 쉬는 쪽으로 넘으면 쉬는 자세.  leave: 이 선을 넘으면 동작 시작.
 // reach: 여기까지 가야 제대로 한 것.  minWork: 최소한 여기는 가야 한 번으로 센다.
 // countAt: 'work' 면 reach 에 닿는 순간 세고, 'return' 이면 돌아왔을 때 센다.
+// valid: 이 조건이 맞을 때만 동작으로 친다.  checks: [지적, 측정값, 부등호, 기준값, 'late'(돌아온 뒤에만 판단)]
 // 기준값은 전부 출발점이다. 실제 영상을 보고 맞춰야 한다.
 export const CYCLES = {
   ohp: {
     name: '오버헤드프레스', view: 'side', sides: 'one', joints: ['sh', 'el', 'wr', 'hip'], bones: ['arm', 'torso'],
     main: 'elbow', rest: 'low', back: 100, leave: 110, reach: 160, minWork: 135, countAt: 'work',
-    valid: (m) => m.wristUp > -0.15,
+    valid: ['wristUp', '>', -0.15],
     partial: 'pressLock', watch: ['lean'],
-    checks: [['pressLean', (v) => v.leanMax > 20]],
+    checks: [['pressLean', 'leanMax', '>', 20]],
     cues: { pressLock: '끝까지 밀어', pressLean: '허리 젖히지 마' },
     intro: '팔을 다 폈을 때 셉니다. 끝까지 미는지, 상체가 기우는지를 봅니다.',
     hud: [['팔꿈치', 'elbow', '°'], ['상체', 'lean', '°']],
@@ -190,9 +193,9 @@ export const CYCLES = {
   row: {
     name: '바벨로우', view: 'side', sides: 'one', joints: ['sh', 'el', 'wr', 'hip'], bones: ['arm', 'torso'],
     main: 'elbow', rest: 'high', back: 150, leave: 140, reach: 100, minWork: 120, countAt: 'work',
-    valid: (m) => m.lean > 20,
+    valid: ['lean', '>', 20],
     partial: 'rowPull', watch: ['lean'],
-    checks: [['rowSwing', (v) => v.leanRange > 15]],
+    checks: [['rowSwing', 'leanRange', '>', 15]],
     cues: { rowPull: '더 당겨', rowSwing: '상체 고정' },
     intro: '상체를 숙인 채 당겼을 때 셉니다. 충분히 당기는지, 상체가 들썩이는지를 봅니다.',
     hud: [['팔꿈치', 'elbow', '°'], ['상체', 'lean', '°']],
@@ -203,7 +206,7 @@ export const CYCLES = {
     name: '런지', view: 'side', sides: 'one', joints: ['sh', 'hip', 'knee', 'ankle'], bones: ['leg', 'torso'],
     main: 'kneeMin', rest: 'high', back: 155, leave: 140, reach: 100, minWork: 125, countAt: 'return',
     partial: 'lungeDepth', watch: ['lean'],
-    checks: [['lungeLean', (v) => v.leanMax > 35]],
+    checks: [['lungeLean', 'leanMax', '>', 35]],
     cues: { lungeDepth: '더 깊이', lungeLean: '가슴 들어' },
     intro: '내려갔다 일어서면 셉니다. 깊이와 상체 숙임을 봅니다. 좌우는 구분하지 않습니다.',
     hud: [['무릎', 'kneeMin', '°'], ['상체', 'lean', '°']],
@@ -213,9 +216,9 @@ export const CYCLES = {
   pullup: {
     name: '풀업', view: 'any', sides: 'both', joints: ['sh', 'el', 'wr'], bones: ['arm'],
     main: 'elbow', rest: 'high', back: 135, leave: 125, reach: 90, minWork: 110, countAt: 'work',
-    valid: (m) => m.wristUp > 0.2,
+    valid: ['wristUp', '>', 0.2],
     partial: 'pullHigh', watch: ['chin'],
-    checks: [['pullHang', (v) => v.rest < 155], ['pullChin', (v) => v.chinMax < 0, 'late']],
+    checks: [['pullHang', 'rest', '<', 155], ['pullChin', 'chinMax', '<', 0, 'late']],
     cues: { pullHigh: '더 올라가', pullHang: '팔 다 펴고 시작', pullChin: '턱이 바 위로' },
     intro: '당겨 올라갔을 때 셉니다. 충분히 올라가는지, 팔을 다 펴고 시작하는지를 봅니다. 정면이나 뒤에서 찍어도 됩니다.',
     hud: [['팔꿈치', 'elbow', '°']],
@@ -225,9 +228,9 @@ export const CYCLES = {
   pushup: {
     name: '푸시업', view: 'side', sides: 'one', joints: ['sh', 'el', 'wr', 'hip'], bones: ['arm', 'torso'],
     main: 'elbow', rest: 'high', back: 150, leave: 140, reach: 95, minWork: 120, countAt: 'return',
-    valid: (m) => m.lean > 50,
+    valid: ['lean', '>', 50],
     partial: 'pushDepth', watch: ['body'],
-    checks: [['pushLine', (v) => v.bodyMin < 155]],
+    checks: [['pushLine', 'bodyMin', '<', 155]],
     cues: { pushDepth: '더 내려가', pushLine: '몸 일자로' },
     intro: '내려갔다 올라오면 셉니다. 깊이와 몸이 일자인지를 봅니다. 폰은 바닥에 가깝게 둡니다.',
     hud: [['팔꿈치', 'elbow', '°'], ['몸 일직선', 'body', '°']],
@@ -237,9 +240,9 @@ export const CYCLES = {
   curl: {
     name: '컬', view: 'side', sides: 'one', joints: ['sh', 'el', 'wr', 'hip'], bones: ['arm', 'torso'],
     main: 'elbow', rest: 'high', back: 150, leave: 140, reach: 65, minWork: 100, countAt: 'work',
-    valid: (m) => m.lean < 30,
+    valid: ['lean', '<', 30],
     partial: 'curlTop', watch: ['lean', 'abd'],
-    checks: [['curlSwing', (v) => v.leanRange > 12], ['curlElbow', (v) => v.abdMax > 40]],
+    checks: [['curlSwing', 'leanRange', '>', 12], ['curlElbow', 'abdMax', '>', 40]],
     cues: { curlTop: '끝까지 올려', curlSwing: '반동 쓰지 마', curlElbow: '팔꿈치 고정' },
     intro: '끝까지 올렸을 때 셉니다. 반동을 쓰는지, 팔꿈치가 앞으로 나가는지를 봅니다. 바벨·덤벨 모두 됩니다.',
     hud: [['팔꿈치', 'elbow', '°'], ['상체', 'lean', '°']],
@@ -250,7 +253,7 @@ export const CYCLES = {
     name: '사이드 레터럴 레이즈', view: 'front', sides: 'both', joints: ['sh', 'el', 'hip'], bones: ['upperArm', 'torso'],
     main: 'abd', rest: 'low', back: 25, leave: 35, reach: 70, minWork: 50, countAt: 'work',
     partial: 'raiseHigh',
-    checks: [['raiseOver', (v) => v.ext > 105, 'late']],
+    checks: [['raiseOver', 'ext', '>', 105, 'late']],
     cues: { raiseHigh: '더 올려', raiseOver: '어깨 높이까지만' },
     intro: '팔을 옆으로 올렸을 때 셉니다. 충분히 올리는지, 너무 높이 올리는지를 봅니다. 정면에서 찍습니다.',
     hud: [['팔 각도', 'abd', '°']],
@@ -260,7 +263,7 @@ export const CYCLES = {
   dips: {
     name: '딥스', view: 'any', sides: 'both', joints: ['sh', 'el', 'wr'], bones: ['arm'],
     main: 'elbow', rest: 'high', back: 150, leave: 140, reach: 95, minWork: 120, countAt: 'return',
-    valid: (m) => m.wristUp < 0,
+    valid: ['wristUp', '<', 0],
     partial: 'dipDepth',
     cues: { dipDepth: '더 내려가' },
     intro: '내려갔다 올라오면 셉니다. 깊이를 봅니다.',

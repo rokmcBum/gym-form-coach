@@ -142,6 +142,7 @@ export class SquatAnalyzer {
           else if (this.tempo.up > 0 && upSec < this.tempo.up - CFG.upTolerance) cue = 'fastUp';
           const rep = {
             n: this.reps.length + 1,
+            at: Math.round(t),
             minKnee: Math.round(r.minKnee),
             minThigh: Math.round(r.minThigh),
             maxLean: Math.round(r.maxLean),

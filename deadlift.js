@@ -99,6 +99,7 @@ export class DeadliftAnalyzer {
     const done = (r, cue) => {
       const rep = {
         n: this.reps.length + 1,
+        at: Math.round(t),
         minHip: Math.round(r.minHip),
         peak: Math.round(r.peak),
         leanRise: Math.round(r.maxLeanAfter - r.leanAtLow),

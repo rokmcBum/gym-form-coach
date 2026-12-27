@@ -69,6 +69,10 @@
   th:first-child, td:first-child { text-align:left; }
   th { color:var(--dim); font-weight:500; font-size:12px; }
   td.fix { color:var(--warn); } td.good { color:var(--ok); }
+  .scroll { overflow-x:auto; }
+  td select { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 4px; max-width:120px; }
+  td select.changed { border-color:var(--warn); color:var(--warn); }
+  input.memo { width:100%; margin-top:8px; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
   .note { color:var(--dim); font-size:13px; line-height:1.6; margin-top:14px; }
 </style>
 </head>
@@ -149,11 +153,19 @@
       <div class="tile"><b id="rFps">–</b><small>초당 처리 프레임</small></div>
     </div>
     <h2>회차별 기록</h2>
-    <table>
+    <div class="scroll"><table>
       <thead><tr id="rHead"></tr></thead>
       <tbody id="rRows"></tbody>
-    </table>
+    </table></div>
     <p class="note" id="rNote"></p>
+    <h2>정답 입력 후 기록 저장</h2>
+    <p class="note" style="margin-top:0">기준값을 맞추는 데 쓰는 자료입니다. 앱의 판정이 틀린 회차는 위 표의 "정답" 칸에서 고치고, 실제로 한 횟수를 맞춘 뒤 저장해 주세요. 영상이 아니라 관절 좌표만 저장됩니다.</p>
+    <div class="tempo">
+      <div class="stepper"><small>실제로 한 횟수</small><div><button id="lMinus">−</button><b id="lReps">0</b><button id="lPlus">+</button></div></div>
+      <button id="btnSave" class="primary">기록 저장</button>
+    </div>
+    <input id="lMemo" class="memo" placeholder="메모 (예: 3회째 바가 흔들림, 원판 20kg)">
+    <div id="saveMsg" class="note"></div>
     <div class="row">
       <button id="btnCopy">결과 복사</button>
       <button id="btnAgain" class="primary">다시 하기</button>
@@ -164,10 +176,10 @@
 
 <script type="module">
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
-import { SquatAnalyzer, CFG } from './squat.js?v=5'; // 고칠 때마다 숫자를 올려 폰에 남은 옛 파일이 쓰이지 않게 한다
-import { DeadliftAnalyzer } from './deadlift.js?v=5';
-import { CycleAnalyzer, CYCLES } from './cycle.js?v=5';
-const VERSION = 'v5';
+import { SquatAnalyzer, CFG } from './squat.js?v=6'; // 고칠 때마다 숫자를 올려 폰에 남은 옛 파일이 쓰이지 않게 한다
+import { DeadliftAnalyzer } from './deadlift.js?v=6';
+import { CycleAnalyzer, CYCLES } from './cycle.js?v=6';
+const VERSION = 'v6';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const MODEL = (m) => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
@@ -194,6 +206,9 @@ let running = false, raf = 0, stream = null, facing = 'environment', fromFile = 
 let lastVideoTime = -1, lock = null, lostSince = 0, wake = null;
 let fps = { n: 0, t0: 0, cur: 0, sum: 0, cnt: 0 };
 let lastTick = 0;
+// 좌표 기록: 세트 동안의 관절 좌표를 모아 두었다가 결과 화면에서 파일로 저장한다 (replay.mjs 가 읽는다)
+const KEEP = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]; // 얼굴·손가락 점은 판정에 안 써서 뺀다
+let rec = null, t0 = 0, labelReps = 0;
 
 // ---------- 모델 ----------
 async function loadModel(name) {
@@ -235,7 +250,7 @@ function renderTempo() {
   if (tempo.up) parts.push(`올라오는 데 ${tempo.up}초보다 빠르면 지적합니다.`);
   $('tempoNote').textContent = parts.join(' ') || '템포를 보지 않습니다.';
 }
-document.querySelectorAll('.stepper button').forEach((b) => b.addEventListener('click', () => {
+document.querySelectorAll('.stepper button[data-t]').forEach((b) => b.addEventListener('click', () => {
   const k = b.dataset.t;
   tempo[k] = Math.min(10, Math.max(0, tempo[k] + +b.dataset.d));
   try { localStorage.setItem('gfc-tempo', JSON.stringify(tempo)); } catch {}
@@ -248,6 +263,7 @@ renderTempo();
 const EX = {
   squat: {
     name: '스쿼트',
+    cueKeys: ['depth', 'lean', 'fastDown', 'fastUp'],
     view: 'side',
     viewBad: (r) => r.front,
     bones: (r) => (r.side ? SIDE_BONES[r.side] : []),
@@ -263,6 +279,7 @@ const EX = {
   },
   deadlift: {
     name: '데드리프트',
+    cueKeys: ['hipsFirst', 'lockout', 'leanBack'],
     view: 'side',
     viewBad: (r) => r.front,
     bones: (r) => (r.side ? SIDE_BONES[r.side] : []),
@@ -282,6 +299,7 @@ for (const [key, c] of Object.entries(CYCLES)) {
   Object.assign(CUES, c.cues);
   EX[key] = {
     name: c.name,
+    cueKeys: Object.keys(c.cues),
     view: c.view,
     viewBad: (r) => r.viewBad,
     bones: (r) => (r.sides ?? []).flatMap((k) => c.bones.flatMap((p) => PART_BONES[k][p])),
@@ -385,6 +403,8 @@ async function openCamera() {
 
 async function begin() {
   analyzer = EX[exercise].make();
+  t0 = performance.now();
+  rec = { startedAt: new Date().toISOString(), frames: [], w: 0, h: 0 };
   $('timer').textContent = '';
   lock = null; lostSince = 0; lastVideoTime = -1;
   fps = { n: 0, t0: performance.now(), cur: 0, sum: 0, cnt: 0 };
@@ -486,7 +506,10 @@ function loop() {
   let poses = [];
   try { poses = landmarker.detectForVideo(video, now).landmarks ?? []; } catch (e) { console.error(e); }
   const lm = pickPerson(poses, now);
-  const r = analyzer.update(lm, w, h, now);
+  const ts = Math.round(now - t0); // 세트 시작부터의 시간(ms). 판정기와 기록이 같은 시계를 쓴다.
+  const r = analyzer.update(lm, w, h, ts);
+  rec.w = w; rec.h = h;
+  rec.frames.push(lm ? [ts, ...KEEP.flatMap((i) => [Math.round(lm[i].x * 10000), Math.round(lm[i].y * 10000), Math.round(lm[i].visibility * 100)])] : [ts]);
 
   draw(lm, r, w, h);
 
@@ -509,11 +532,11 @@ function loop() {
   const cur = analyzer.rep;
   if (tDown && cur && !cur.go && !cur.early) {
     // 화면을 못 보니 1초마다 똑 소리로 센다. 올라오라는 신호 직전 것은 겹치니 뺀다.
-    const el = (now - cur.start) / 1000, sec = Math.floor(el);
+    const el = (ts - cur.start) / 1000, sec = Math.floor(el);
     if (sec > lastTick && tDown - el > 0.3) { lastTick = sec; sndTick(); }
   }
   $('timer').textContent = tDown && cur && !cur.go && !cur.early
-    ? Math.max(0, tDown - (now - cur.start) / 1000).toFixed(1) : '';
+    ? Math.max(0, tDown - (ts - cur.start) / 1000).toFixed(1) : '';
 
   if (!lm) setStatus('사람이 안 보여요', 'bad');
   else if (!r.tracked) setStatus(ex.lost, 'bad');
@@ -579,22 +602,69 @@ function showResult() {
   const ex = EX[exercise];
   const rows = $('rRows');
   rows.replaceChildren();
-  $('rHead').replaceChildren(...['회', ...ex.cols.map((c) => c[0]), '판정'].map((t) => { const th = document.createElement('th'); th.textContent = t; return th; }));
+  $('rHead').replaceChildren(...['회', ...ex.cols.map((c) => c[0]), '판정', '정답'].map((t) => { const th = document.createElement('th'); th.textContent = t; return th; }));
   $('rNote').textContent = ex.note;
   for (const r of s.reps) {
     const tr = document.createElement('tr');
     const cells = [r.n, ...ex.cols.map((c) => c[1](r)), r.cue ? CUES[r.cue] : '좋아요'];
     cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === cells.length - 1) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
+    // 정답: 처음엔 앱 판정과 같게 두고, 틀렸으면 사용자가 고친다
+    const sel = document.createElement('select');
+    sel.className = 'truth';
+    for (const [v, text] of [['ok', '좋아요'], ...ex.cueKeys.map((k) => [k, CUES[k]]), ['none', '세면 안 됨']]) sel.add(new Option(text, v));
+    const mine = r.cue ?? 'ok';
+    sel.value = mine;
+    sel.addEventListener('change', () => sel.classList.toggle('changed', sel.value !== mine));
+    const tdSel = document.createElement('td'); tdSel.appendChild(sel); tr.appendChild(tdSel);
     rows.appendChild(tr);
   }
   if (!s.reps.length) {
     const tr = document.createElement('tr'); const td = document.createElement('td');
-    td.colSpan = ex.cols.length + 2; td.textContent = `인식된 ${ex.name}가 없습니다.`; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
+    td.colSpan = ex.cols.length + 3; td.textContent = `인식된 ${ex.name}가 없습니다.`; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
     tr.appendChild(td); rows.appendChild(tr);
   }
   $('copyMsg').textContent = '';
+  labelReps = s.reps.length;
+  $('lReps').textContent = labelReps;
+  $('lMemo').value = '';
+  $('saveMsg').textContent = '';
   $('result').hidden = false;
 }
+$('lMinus').addEventListener('click', () => { labelReps = Math.max(0, labelReps - 1); $('lReps').textContent = labelReps; });
+$('lPlus').addEventListener('click', () => { labelReps++; $('lReps').textContent = labelReps; });
+
+// 좌표 기록 + 앱 판정 + 사용자가 넣은 정답을 파일 하나로 저장한다
+$('btnSave').addEventListener('click', async () => {
+  if (!rec?.frames.length) { $('saveMsg').textContent = '저장할 기록이 없습니다.'; return; }
+  const s = summary();
+  const data = {
+    format: 'gfc-rec-1', // 좌표는 x·y ×10000, 보이는 정도 ×100 으로 저장. 한 프레임 = [ms, x, y, v, …] (keep 순서), 사람이 없으면 [ms]
+    version: VERSION, exercise, startedAt: rec.startedAt,
+    source: fromFile ? 'file' : facing, model: loadedModel, delegate,
+    tempo: EX[exercise].hasTempo ? { ...tempo } : null,
+    w: rec.w, h: rec.h, keep: KEEP, frames: rec.frames,
+    app: { reps: s.reps, track: s.track, fps: s.fps },
+    label: { reps: labelReps, perRep: [...document.querySelectorAll('select.truth')].map((el) => el.value), memo: $('lMemo').value.trim() },
+  };
+  const stamp = rec.startedAt.replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const name = `gfc-${exercise}-${stamp}.json`;
+  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  const kb = Math.round(file.size / 1024);
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file] });
+      $('saveMsg').textContent = `${name} (${kb}KB) 을 내보냈습니다.`;
+      return;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') { $('saveMsg').textContent = '저장을 취소했습니다.'; return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  $('saveMsg').textContent = `${name} (${kb}KB) 을 내려받았습니다.`;
+});
 $('btnCopy').addEventListener('click', async () => {
   const s = summary();
   const ex = EX[exercise];
@@ -612,7 +682,7 @@ document.addEventListener('visibilitychange', async () => {
   if (running && document.visibilityState === 'visible') { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
 });
 
-window.gfc = { EX, CUES }; // 콘솔에서 들여다보기용
+window.gfc = { EX, CUES, get rec() { return rec; }, set landmarker(v) { landmarker = v; } }; // landmarker 바꿔치기는 카메라 없이 전체 흐름을 시험할 때 쓴다 // 콘솔에서 들여다보기용
 loadModel(pickedModel());
 </script>
 </body>
