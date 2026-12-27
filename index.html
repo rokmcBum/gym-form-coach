@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>스쿼트 코치 프로토타입</title>
+<title>자세 코치 프로토타입</title>
 <style>
   :root { --bg:#0b0d10; --panel:#15191f; --line:#262c35; --text:#f2f4f7; --dim:#8b95a3; --ok:#3ddc84; --warn:#ffb020; --bad:#ff5a5f; --accent:#4da3ff; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -95,8 +95,15 @@
 <!-- 시작 화면 -->
 <div id="home" class="sheet">
   <div class="wrap">
-    <h1>스쿼트 코치</h1>
-    <p class="lead">카메라로 스쿼트 횟수를 세고, 한 번 끝날 때마다 자세를 음성으로 알려주는 프로토타입입니다. 영상은 폰 밖으로 나가지 않습니다.</p>
+    <h1>자세 코치</h1>
+    <p class="lead">카메라로 횟수를 세고, 한 번 끝날 때마다 자세를 음성으로 알려주는 프로토타입입니다. 영상은 폰 밖으로 나가지 않습니다.</p>
+
+    <h2>종목</h2>
+    <div class="seg">
+      <label><input type="radio" name="ex" value="squat" checked><span>스쿼트</span></label>
+      <label><input type="radio" name="ex" value="deadlift"><span>데드리프트</span></label>
+    </div>
+    <p class="note" id="exNote"></p>
 
     <h2>찍는 법</h2>
     <ol class="steps">
@@ -105,6 +112,7 @@
       <li>"준비 완료" 소리가 나면 시작합니다.</li>
     </ol>
 
+    <div id="tempoBox">
     <h2>템포</h2>
     <div class="tempo">
       <div class="stepper"><small>내려가기</small><div><button data-t="down" data-d="-0.5">−</button><b id="tDown"></b><button data-t="down" data-d="0.5">+</button></div></div>
@@ -112,6 +120,7 @@
     </div>
     <p class="note" id="tempoNote"></p>
     <div class="row"><button id="btnSound">소리 미리 듣기</button></div>
+    </div>
 
     <h2>인식 모델</h2>
     <div class="seg">
@@ -143,10 +152,10 @@
     </div>
     <h2>회차별 기록</h2>
     <table>
-      <thead><tr><th>회</th><th>허벅지 각도</th><th>무릎 최소</th><th>상체 숙임</th><th>내려감</th><th>올라옴</th><th>판정</th></tr></thead>
+      <thead><tr id="rHead"></tr></thead>
       <tbody id="rRows"></tbody>
     </table>
-    <p class="note">허벅지 각도는 가장 깊이 내려갔을 때 허벅지가 수평보다 몇 도 위였는지입니다. 0 이하면 수평 아래까지 내려간 것입니다. 내려감은 바닥에 닿기까지, 올라옴은 바닥을 떠나 일어설 때까지 걸린 시간이며 바닥에서 버틴 시간은 빠집니다. 추적 성공률은 엉덩이·무릎·발목이 모두 잡힌 프레임의 비율입니다.</p>
+    <p class="note" id="rNote"></p>
     <div class="row">
       <button id="btnCopy">결과 복사</button>
       <button id="btnAgain" class="primary">다시 하기</button>
@@ -157,12 +166,16 @@
 
 <script type="module">
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
-import { SquatAnalyzer, CFG } from './squat.js?v=3'; // 고칠 때마다 숫자를 올려 폰에 남은 옛 파일이 쓰이지 않게 한다
-const VERSION = 'v3';
+import { SquatAnalyzer, CFG } from './squat.js?v=4'; // 고칠 때마다 숫자를 올려 폰에 남은 옛 파일이 쓰이지 않게 한다
+import { DeadliftAnalyzer } from './deadlift.js?v=4';
+const VERSION = 'v4';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const MODEL = (m) => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
-const CUES = { depth: '더 깊이', lean: '가슴 들어', fastDown: '너무 빨리 올라왔어요', fastUp: '천천히 올라와' };
+const CUES = {
+  depth: '더 깊이', lean: '가슴 들어', fastDown: '너무 빨리 올라왔어요', fastUp: '천천히 올라와',
+  hipsFirst: '엉덩이 먼저 들지 마', lockout: '끝까지 펴', leanBack: '뒤로 젖히지 마',
+};
 const NUM = ['', '하나', '둘', '셋', '넷', '다섯', '여섯', '일곱', '여덟', '아홉', '열', '열하나', '열둘', '열셋', '열넷', '열다섯', '열여섯', '열일곱', '열여덟', '열아홉', '스물'];
 // 뼈대 그릴 때 잇는 관절 쌍
 const BONES = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [11, 13], [13, 15], [12, 14], [14, 16], [27, 31], [28, 32]];
@@ -226,6 +239,48 @@ document.querySelectorAll('.stepper button').forEach((b) => b.addEventListener('
 }));
 renderTempo();
 
+// ---------- 종목 ----------
+// 종목마다 다른 것(판정기, 화면 표시, 결과표)을 한곳에 모은다
+const EX = {
+  squat: {
+    name: '스쿼트',
+    hasTempo: true,
+    make: () => { const a = new SquatAnalyzer(); a.tempo = { ...tempo }; return a; },
+    intro: '깊이, 상체 숙임, 템포를 봅니다.',
+    lost: '하체가 가려졌어요',
+    busy: (r) => (r.phase === 'down' ? '내려가는 중' : '추적 중'),
+    good: (r) => r.thigh <= CFG.depthThigh,
+    hud: (r) => `무릎 ${Math.round(r.knee)}°\n허벅지 ${Math.round(r.thigh)}°\n상체 ${Math.round(r.lean)}°`,
+    cols: [['허벅지 각도', (r) => r.minThigh + '°'], ['무릎 최소', (r) => r.minKnee + '°'], ['상체 숙임', (r) => r.maxLean + '°'], ['내려감', (r) => r.downSec + '초'], ['올라옴', (r) => r.upSec + '초']],
+    note: '허벅지 각도는 가장 깊이 내려갔을 때 허벅지가 수평보다 몇 도 위였는지입니다. 0 이하면 수평 아래까지 내려간 것입니다. 내려감은 바닥에 닿기까지, 올라옴은 바닥을 떠나 일어설 때까지 걸린 시간이며 바닥에서 버틴 시간은 빠집니다. 추적 성공률은 엉덩이·무릎·발목이 모두 잡힌 프레임의 비율입니다.',
+  },
+  deadlift: {
+    name: '데드리프트',
+    hasTempo: false,
+    make: () => new DeadliftAnalyzer(),
+    intro: '다 펴고 섰을 때 횟수를 셉니다. 엉덩이가 먼저 들리는지, 끝까지 폈는지, 뒤로 젖히는지를 봅니다. 허리가 말리는지는 카메라로 알 수 없어 보지 않습니다.',
+    lost: '몸이 가려졌어요',
+    busy: (r) => (r.phase === 'bottom' ? '당기는 중' : '추적 중'),
+    good: (r) => r.good,
+    hud: (r) => `엉덩이 ${Math.round(r.hip)}°\n상체 ${Math.round(r.lean)}°`,
+    cols: [['시작 자세', (r) => r.minHip + '°'], ['다 폈을 때', (r) => r.peak + '°'], ['상체 더 숙임', (r) => r.leanRise + '°'], ['당김', (r) => r.pullSec + '초']],
+    note: '시작 자세와 다 폈을 때는 어깨-엉덩이-무릎 각도입니다. 165도를 넘어야 다 편 것으로 봅니다. 상체 더 숙임은 당기는 동안 상체가 시작 자세보다 몇 도 더 숙여졌는지이며, 12도를 넘으면 엉덩이가 먼저 들린 것으로 봅니다. 추적 성공률은 어깨·엉덩이·무릎이 모두 잡힌 프레임의 비율입니다.',
+  },
+};
+let exercise = 'squat';
+try { const e = localStorage.getItem('gfc-exercise'); if (EX[e]) exercise = e; } catch {}
+function renderExercise() {
+  document.querySelector(`input[name=ex][value=${exercise}]`).checked = true;
+  $('exNote').textContent = EX[exercise].intro;
+  $('tempoBox').hidden = !EX[exercise].hasTempo;
+}
+document.querySelectorAll('input[name=ex]').forEach((r) => r.addEventListener('change', () => {
+  exercise = r.value;
+  try { localStorage.setItem('gfc-exercise', exercise); } catch {}
+  renderExercise();
+}));
+renderExercise();
+
 // ---------- 신호음 ----------
 // 말소리는 시작이 늦어서, 타이밍이 중요한 신호는 삑 소리를 먼저 낸다
 let audio = null;
@@ -286,8 +341,7 @@ async function openCamera() {
 }
 
 async function begin() {
-  analyzer = new SquatAnalyzer();
-  analyzer.tempo = { ...tempo };
+  analyzer = EX[exercise].make();
   $('timer').textContent = '';
   lock = null; lostSince = 0; lastVideoTime = -1;
   fps = { n: 0, t0: performance.now(), cur: 0, sum: 0, cnt: 0 };
@@ -394,7 +448,10 @@ function loop() {
   draw(lm, r, w, h);
 
   if (r.event?.type === 'ready') { say('준비 완료'); showCue('준비 완료', 'good'); }
-  if (r.event?.type === 'descend' && tempo.down) { sndDescend(); lastTick = 0; }
+  const ex = EX[exercise];
+  const tDown = ex.hasTempo ? tempo.down : 0;
+  if (r.event?.type === 'descend' && tDown) { sndDescend(); lastTick = 0; }
+  if (r.event?.type === 'cue') { say(CUES[r.event.cue]); showCue(CUES[r.event.cue], 'fix'); }
   if (r.event?.type === 'go') { sndGo(); showCue('SQUAT', 'go'); }
   if (r.event?.type === 'early') { sndEarly(); showCue('너무 빨라요', 'fix'); }
   if (r.event?.type === 'rep') {
@@ -407,19 +464,19 @@ function loop() {
   }
   // 내려가는 동안 남은 시간
   const cur = analyzer.rep;
-  if (tempo.down && cur && !cur.go && !cur.early) {
+  if (tDown && cur && !cur.go && !cur.early) {
     // 화면을 못 보니 1초마다 똑 소리로 센다. 올라오라는 신호 직전 것은 겹치니 뺀다.
     const el = (now - cur.start) / 1000, sec = Math.floor(el);
-    if (sec > lastTick && tempo.down - el > 0.3) { lastTick = sec; sndTick(); }
+    if (sec > lastTick && tDown - el > 0.3) { lastTick = sec; sndTick(); }
   }
-  $('timer').textContent = tempo.down && cur && !cur.go && !cur.early
-    ? Math.max(0, tempo.down - (now - cur.start) / 1000).toFixed(1) : '';
+  $('timer').textContent = tDown && cur && !cur.go && !cur.early
+    ? Math.max(0, tDown - (now - cur.start) / 1000).toFixed(1) : '';
 
   if (!lm) setStatus('사람이 안 보여요', 'bad');
-  else if (!r.tracked) setStatus('하체가 가려졌어요', 'bad');
+  else if (!r.tracked) setStatus(ex.lost, 'bad');
   else if (r.front) setStatus('옆에서 찍어 주세요', 'warn');
   else if (!analyzer.ready) setStatus('전신이 보이게 서 주세요', 'warn');
-  else setStatus(r.phase === 'down' ? '내려가는 중' : '추적 중', 'ok');
+  else setStatus(ex.busy(r), 'ok');
 
   fps.n++;
   if (now - fps.t0 >= 1000) {
@@ -430,7 +487,7 @@ function loop() {
   $('debug').textContent =
     `${fps.cur} fps · ${delegate}\n` +
     `추적 ${st.frames ? Math.round((st.tracked / st.frames) * 100) : 0}%\n` +
-    (r.tracked ? `무릎 ${Math.round(r.knee)}°\n허벅지 ${Math.round(r.thigh)}°\n상체 ${Math.round(r.lean)}°` : '–');
+    (r.tracked ? ex.hud(r) : '–');
 }
 
 function draw(lm, r, w, h) {
@@ -449,7 +506,7 @@ function draw(lm, r, w, h) {
     };
     line(BONES, 'rgba(255,255,255,.45)', u);
     if (r.side) {
-      const color = !r.tracked ? '#ff5a5f' : r.thigh <= CFG.depthThigh ? '#3ddc84' : '#4da3ff';
+      const color = !r.tracked ? '#ff5a5f' : EX[exercise].good(r) ? '#3ddc84' : '#4da3ff';
       line(SIDE_BONES[r.side], color, u * 2.2);
       ctx.fillStyle = color;
       for (const i of new Set(SIDE_BONES[r.side].flat())) {
@@ -475,17 +532,20 @@ function showResult() {
   $('rReps').textContent = s.reps.length;
   $('rTrack').textContent = s.track + '%';
   $('rFps').textContent = s.fps || '–';
+  const ex = EX[exercise];
   const rows = $('rRows');
   rows.replaceChildren();
+  $('rHead').replaceChildren(...['회', ...ex.cols.map((c) => c[0]), '판정'].map((t) => { const th = document.createElement('th'); th.textContent = t; return th; }));
+  $('rNote').textContent = ex.note;
   for (const r of s.reps) {
     const tr = document.createElement('tr');
-    const cells = [r.n, r.minThigh + '°', r.minKnee + '°', r.maxLean + '°', r.downSec + '초', r.upSec + '초', r.cue ? CUES[r.cue] : '좋아요'];
-    cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === 6) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
+    const cells = [r.n, ...ex.cols.map((c) => c[1](r)), r.cue ? CUES[r.cue] : '좋아요'];
+    cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === cells.length - 1) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
     rows.appendChild(tr);
   }
   if (!s.reps.length) {
     const tr = document.createElement('tr'); const td = document.createElement('td');
-    td.colSpan = 7; td.textContent = '인식된 스쿼트가 없습니다.'; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
+    td.colSpan = ex.cols.length + 2; td.textContent = `인식된 ${ex.name}가 없습니다.`; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
     tr.appendChild(td); rows.appendChild(tr);
   }
   $('copyMsg').textContent = '';
@@ -493,11 +553,12 @@ function showResult() {
 }
 $('btnCopy').addEventListener('click', async () => {
   const s = summary();
+  const ex = EX[exercise];
   const text = [
-    `스쿼트 코치 결과 (${fromFile ? '영상 파일' : facing === 'user' ? '전면 카메라' : '후면 카메라'}, 모델 ${loadedModel}, ${delegate})`,
+    `${ex.name} 결과 (${fromFile ? '영상 파일' : facing === 'user' ? '전면 카메라' : '후면 카메라'}, 모델 ${loadedModel}, ${delegate})`,
     `횟수 ${s.reps.length} · 추적 성공률 ${s.track}% · ${s.fps}fps · 정면으로 판정된 비율 ${s.front}%`,
-    `${VERSION} · 템포 설정: 내려가기 ${tempo.down || '끔'} · 올라오기 ${tempo.up || '끔'}`,
-    ...s.reps.map((r) => `${r.n}회: 허벅지 ${r.minThigh}° 무릎 ${r.minKnee}° 상체 ${r.maxLean}° 내려감 ${r.downSec}초 올라옴 ${r.upSec}초 → ${r.cue ? CUES[r.cue] : '좋아요'}`),
+    VERSION + (ex.hasTempo ? ` · 템포 설정: 내려가기 ${tempo.down || '끔'} · 올라오기 ${tempo.up || '끔'}` : ''),
+    ...s.reps.map((r) => `${r.n}회: ${ex.cols.map((c) => `${c[0]} ${c[1](r)}`).join(' ')} → ${r.cue ? CUES[r.cue] : '좋아요'}`),
   ].join('\n');
   try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '복사했습니다.'; }
   catch { $('copyMsg').textContent = text; }
