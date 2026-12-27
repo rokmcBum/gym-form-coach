@@ -111,6 +111,7 @@
       <div class="stepper"><small>올라오기</small><div><button data-t="up" data-d="-0.5">−</button><b id="tUp"></b><button data-t="up" data-d="0.5">+</button></div></div>
     </div>
     <p class="note" id="tempoNote"></p>
+    <div class="row"><button id="btnSound">소리 미리 듣기</button></div>
 
     <h2>인식 모델</h2>
     <div class="seg">
@@ -127,6 +128,7 @@
       <input id="file" type="file" accept="video/*" hidden>
     </div>
     <div id="loadMsg">인식 모델을 불러오는 중…</div>
+    <div class="note" id="ver"></div>
   </div>
 </div>
 
@@ -155,7 +157,8 @@
 
 <script type="module">
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
-import { SquatAnalyzer, CFG } from './squat.js';
+import { SquatAnalyzer, CFG } from './squat.js?v=3'; // 고칠 때마다 숫자를 올려 폰에 남은 옛 파일이 쓰이지 않게 한다
+const VERSION = 'v3';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const MODEL = (m) => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
@@ -173,6 +176,7 @@ let analyzer = new SquatAnalyzer();
 let running = false, raf = 0, stream = null, facing = 'environment', fromFile = false;
 let lastVideoTime = -1, lock = null, lostSince = 0, wake = null;
 let fps = { n: 0, t0: 0, cur: 0, sum: 0, cnt: 0 };
+let lastTick = 0;
 
 // ---------- 모델 ----------
 async function loadModel(name) {
@@ -239,12 +243,28 @@ function beep(freq, ms, type = 'sine', vol = 0.5) {
 // ---------- 음성 ----------
 function say(text) {
   try {
-    speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'ko-KR'; u.rate = 1.15;
-    speechSynthesis.speak(u);
+    // 말하는 중일 때만 끊는다. 끊자마자 바로 말하면 일부 폰에서 새 말이 통째로 사라진다.
+    if (speechSynthesis.speaking || speechSynthesis.pending) {
+      speechSynthesis.cancel();
+      setTimeout(() => speechSynthesis.speak(u), 60);
+    } else speechSynthesis.speak(u);
   } catch {}
 }
+// 신호 세 가지: 내려가기 시작, 1초마다 똑, 올라오라는 신호
+const sndDescend = () => beep(660, 140);
+const sndTick = () => beep(440, 70, 'triangle', 0.6);
+const sndGo = () => { beep(1040, 180); setTimeout(() => beep(1320, 320), 170); say('스쿼트'); };
+const sndEarly = () => { beep(180, 350, 'square', 0.35); say('천천히'); };
+$('btnSound').addEventListener('click', () => {
+  unlockAudio();
+  sndDescend();
+  const n = Math.max(1, Math.ceil(tempo.down || 3) - 1);
+  for (let i = 1; i <= n; i++) setTimeout(sndTick, i * 1000);
+  setTimeout(sndGo, (tempo.down || 3) * 1000);
+});
+$('ver').textContent = VERSION;
 let cueTimer = 0;
 function showCue(text, kind) {
   const el = $('cueText');
@@ -374,9 +394,9 @@ function loop() {
   draw(lm, r, w, h);
 
   if (r.event?.type === 'ready') { say('준비 완료'); showCue('준비 완료', 'good'); }
-  if (r.event?.type === 'descend' && tempo.down) beep(660, 140);
-  if (r.event?.type === 'go') { beep(1040, 320); say('스쿼트'); showCue('SQUAT', 'go'); }
-  if (r.event?.type === 'early') { beep(180, 350, 'square', 0.35); say('천천히'); showCue('너무 빨라요', 'fix'); }
+  if (r.event?.type === 'descend' && tempo.down) { sndDescend(); lastTick = 0; }
+  if (r.event?.type === 'go') { sndGo(); showCue('SQUAT', 'go'); }
+  if (r.event?.type === 'early') { sndEarly(); showCue('너무 빨라요', 'fix'); }
   if (r.event?.type === 'rep') {
     const { n, cue } = r.event.rep;
     $('count').textContent = n;
@@ -387,6 +407,11 @@ function loop() {
   }
   // 내려가는 동안 남은 시간
   const cur = analyzer.rep;
+  if (tempo.down && cur && !cur.go && !cur.early) {
+    // 화면을 못 보니 1초마다 똑 소리로 센다. 올라오라는 신호 직전 것은 겹치니 뺀다.
+    const el = (now - cur.start) / 1000, sec = Math.floor(el);
+    if (sec > lastTick && tempo.down - el > 0.3) { lastTick = sec; sndTick(); }
+  }
   $('timer').textContent = tempo.down && cur && !cur.go && !cur.early
     ? Math.max(0, tempo.down - (now - cur.start) / 1000).toFixed(1) : '';
 
@@ -471,7 +496,7 @@ $('btnCopy').addEventListener('click', async () => {
   const text = [
     `스쿼트 코치 결과 (${fromFile ? '영상 파일' : facing === 'user' ? '전면 카메라' : '후면 카메라'}, 모델 ${loadedModel}, ${delegate})`,
     `횟수 ${s.reps.length} · 추적 성공률 ${s.track}% · ${s.fps}fps · 정면으로 판정된 비율 ${s.front}%`,
-    `템포 설정: 내려가기 ${tempo.down || '끔'} · 올라오기 ${tempo.up || '끔'}`,
+    `${VERSION} · 템포 설정: 내려가기 ${tempo.down || '끔'} · 올라오기 ${tempo.up || '끔'}`,
     ...s.reps.map((r) => `${r.n}회: 허벅지 ${r.minThigh}° 무릎 ${r.minKnee}° 상체 ${r.maxLean}° 내려감 ${r.downSec}초 올라옴 ${r.upSec}초 → ${r.cue ? CUES[r.cue] : '좋아요'}`),
   ].join('\n');
   try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '복사했습니다.'; }
