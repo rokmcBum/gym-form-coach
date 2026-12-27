@@ -29,6 +29,8 @@
   #cue span.show { opacity:1; }
   #cue span.good { color:var(--ok); }
   #cue span.fix { color:var(--warn); }
+  #cue span.go { color:#04121f; background:var(--ok); font-size:44px; letter-spacing:2px; }
+  #timer { bottom:calc(env(safe-area-inset-bottom) + 170px); text-align:center; font-size:64px; font-weight:800; font-variant-numeric:tabular-nums; text-shadow:0 2px 16px rgba(0,0,0,.8); }
 
   #bar { position:fixed; left:0; right:0; bottom:0; padding:12px 16px calc(env(safe-area-inset-bottom) + 12px); display:flex; gap:8px; background:linear-gradient(transparent, rgba(0,0,0,.85) 40%); }
   #bar button { flex:1; font-size:15px; }
@@ -47,6 +49,13 @@
   .seg input { display:none; }
   .seg input:checked + span { color:var(--accent); font-weight:700; }
   .seg label:has(input:checked) { background:#0e2236; }
+  .tempo { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .stepper { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px; text-align:center; }
+  .stepper small { color:var(--dim); font-size:12px; display:block; margin-bottom:6px; }
+  .stepper div { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .stepper button { padding:8px 0; width:44px; font-size:20px; line-height:1; border-radius:10px; background:#0e1116; }
+  .stepper b { font-size:20px; font-variant-numeric:tabular-nums; }
+  .stepper b.off { color:var(--dim); font-weight:500; }
   #loadMsg { color:var(--dim); font-size:14px; min-height:20px; margin-top:14px; }
   #loadMsg.err { color:var(--bad); }
 
@@ -74,6 +83,7 @@
   <div id="debug"></div>
 </div>
 <div id="count" class="hud">0</div>
+<div id="timer" class="hud"></div>
 <div id="cue" class="hud"><span id="cueText"></span></div>
 
 <div id="bar">
@@ -94,6 +104,13 @@
       <li>머리부터 발까지 화면에 들어오게 섭니다.</li>
       <li>"준비 완료" 소리가 나면 시작합니다.</li>
     </ol>
+
+    <h2>템포</h2>
+    <div class="tempo">
+      <div class="stepper"><small>내려가기</small><div><button data-t="down" data-d="-0.5">−</button><b id="tDown"></b><button data-t="down" data-d="0.5">+</button></div></div>
+      <div class="stepper"><small>올라오기</small><div><button data-t="up" data-d="-0.5">−</button><b id="tUp"></b><button data-t="up" data-d="0.5">+</button></div></div>
+    </div>
+    <p class="note" id="tempoNote"></p>
 
     <h2>인식 모델</h2>
     <div class="seg">
@@ -124,10 +141,10 @@
     </div>
     <h2>회차별 기록</h2>
     <table>
-      <thead><tr><th>회</th><th>허벅지 각도</th><th>무릎 최소</th><th>상체 숙임</th><th>시간</th><th>판정</th></tr></thead>
+      <thead><tr><th>회</th><th>허벅지 각도</th><th>무릎 최소</th><th>상체 숙임</th><th>내려감</th><th>올라옴</th><th>판정</th></tr></thead>
       <tbody id="rRows"></tbody>
     </table>
-    <p class="note">허벅지 각도는 가장 깊이 내려갔을 때 허벅지가 수평보다 몇 도 위였는지입니다. 0 이하면 수평 아래까지 내려간 것입니다. 추적 성공률은 엉덩이·무릎·발목이 모두 잡힌 프레임의 비율입니다.</p>
+    <p class="note">허벅지 각도는 가장 깊이 내려갔을 때 허벅지가 수평보다 몇 도 위였는지입니다. 0 이하면 수평 아래까지 내려간 것입니다. 내려감은 바닥에 닿기까지, 올라옴은 바닥을 떠나 일어설 때까지 걸린 시간이며 바닥에서 버틴 시간은 빠집니다. 추적 성공률은 엉덩이·무릎·발목이 모두 잡힌 프레임의 비율입니다.</p>
     <div class="row">
       <button id="btnCopy">결과 복사</button>
       <button id="btnAgain" class="primary">다시 하기</button>
@@ -142,7 +159,7 @@ import { SquatAnalyzer, CFG } from './squat.js';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const MODEL = (m) => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
-const CUES = { depth: '더 깊이', lean: '가슴 들어' };
+const CUES = { depth: '더 깊이', lean: '가슴 들어', fastDown: '너무 빨리 올라왔어요', fastUp: '천천히 올라와' };
 const NUM = ['', '하나', '둘', '셋', '넷', '다섯', '여섯', '일곱', '여덟', '아홉', '열', '열하나', '열둘', '열셋', '열넷', '열다섯', '열여섯', '열일곱', '열여덟', '열아홉', '스물'];
 // 뼈대 그릴 때 잇는 관절 쌍
 const BONES = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [11, 13], [13, 15], [12, 14], [14, 16], [27, 31], [28, 32]];
@@ -185,6 +202,40 @@ function setLoad(msg, err = false) { $('loadMsg').textContent = msg; $('loadMsg'
 const pickedModel = () => document.querySelector('input[name=model]:checked').value;
 document.querySelectorAll('input[name=model]').forEach((r) => r.addEventListener('change', () => loadModel(pickedModel())));
 
+// ---------- 템포 설정 ----------
+let tempo = { down: 3, up: 0 };
+try { const t = JSON.parse(localStorage.getItem('gfc-tempo')); if (t && t.down >= 0 && t.up >= 0) tempo = { down: +t.down, up: +t.up }; } catch {}
+function renderTempo() {
+  for (const [k, id] of [['down', 'tDown'], ['up', 'tUp']]) {
+    const el = $(id); el.textContent = tempo[k] ? tempo[k] + '초' : '끔'; el.classList.toggle('off', !tempo[k]);
+  }
+  const parts = [];
+  if (tempo.down) parts.push(`내려가기 시작하면 삑 소리가 나고, ${tempo.down}초 뒤 "스쿼트" 신호가 나면 올라옵니다. 신호 전에 올라오면 경고합니다.`);
+  if (tempo.up) parts.push(`올라오는 데 ${tempo.up}초보다 빠르면 지적합니다.`);
+  $('tempoNote').textContent = parts.join(' ') || '템포를 보지 않습니다.';
+}
+document.querySelectorAll('.stepper button').forEach((b) => b.addEventListener('click', () => {
+  const k = b.dataset.t;
+  tempo[k] = Math.min(10, Math.max(0, tempo[k] + +b.dataset.d));
+  try { localStorage.setItem('gfc-tempo', JSON.stringify(tempo)); } catch {}
+  renderTempo();
+}));
+renderTempo();
+
+// ---------- 신호음 ----------
+// 말소리는 시작이 늦어서, 타이밍이 중요한 신호는 삑 소리를 먼저 낸다
+let audio = null;
+function unlockAudio() { try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {} }
+function beep(freq, ms, type = 'sine', vol = 0.5) {
+  if (!audio) return;
+  try {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + ms / 1000);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + ms / 1000);
+  } catch {}
+}
+
 // ---------- 음성 ----------
 function say(text) {
   try {
@@ -216,6 +267,8 @@ async function openCamera() {
 
 async function begin() {
   analyzer = new SquatAnalyzer();
+  analyzer.tempo = { ...tempo };
+  $('timer').textContent = '';
   lock = null; lostSince = 0; lastVideoTime = -1;
   fps = { n: 0, t0: performance.now(), cur: 0, sum: 0, cnt: 0 };
   $('count').textContent = '0';
@@ -228,6 +281,7 @@ async function begin() {
 }
 
 $('btnStart').addEventListener('click', async () => {
+  unlockAudio();
   say('카메라를 켭니다'); // 첫 소리를 버튼 누를 때 내야 이후 음성이 막히지 않는다
   fromFile = false;
   try { await openCamera(); await begin(); }
@@ -243,6 +297,7 @@ $('btnFile').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
+  unlockAudio();
   say('영상을 분석합니다');
   fromFile = true;
   stream?.getTracks().forEach((t) => t.stop()); stream = null;
@@ -262,7 +317,7 @@ $('btnFlip').addEventListener('click', async () => {
 });
 $('btnReset').addEventListener('click', () => {
   const st = analyzer.stats; analyzer.reset(); analyzer.stats = st;
-  $('count').textContent = '0';
+  $('count').textContent = '0'; $('timer').textContent = '';
 });
 $('btnStop').addEventListener('click', () => finish());
 $('btnAgain').addEventListener('click', () => { $('result').hidden = true; $('home').hidden = false; });
@@ -319,13 +374,21 @@ function loop() {
   draw(lm, r, w, h);
 
   if (r.event?.type === 'ready') { say('준비 완료'); showCue('준비 완료', 'good'); }
+  if (r.event?.type === 'descend' && tempo.down) beep(660, 140);
+  if (r.event?.type === 'go') { beep(1040, 320); say('스쿼트'); showCue('SQUAT', 'go'); }
+  if (r.event?.type === 'early') { beep(180, 350, 'square', 0.35); say('천천히'); showCue('너무 빨라요', 'fix'); }
   if (r.event?.type === 'rep') {
     const { n, cue } = r.event.rep;
     $('count').textContent = n;
     const num = NUM[n] ?? String(n);
-    if (cue) { say(`${num}. ${CUES[cue]}`); showCue(CUES[cue], 'fix'); }
+    if (cue === 'fastDown') { say(num); showCue(CUES[cue], 'fix'); } // 경고는 올라오기 시작할 때 이미 했다
+    else if (cue) { say(`${num}. ${CUES[cue]}`); showCue(CUES[cue], 'fix'); }
     else { say(num); showCue('좋아요', 'good'); }
   }
+  // 내려가는 동안 남은 시간
+  const cur = analyzer.rep;
+  $('timer').textContent = tempo.down && cur && !cur.go && !cur.early
+    ? Math.max(0, tempo.down - (now - cur.start) / 1000).toFixed(1) : '';
 
   if (!lm) setStatus('사람이 안 보여요', 'bad');
   else if (!r.tracked) setStatus('하체가 가려졌어요', 'bad');
@@ -391,13 +454,13 @@ function showResult() {
   rows.replaceChildren();
   for (const r of s.reps) {
     const tr = document.createElement('tr');
-    const cells = [r.n, r.minThigh + '°', r.minKnee + '°', r.maxLean + '°', r.sec + '초', r.cue ? CUES[r.cue] : '좋아요'];
-    cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === 5) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
+    const cells = [r.n, r.minThigh + '°', r.minKnee + '°', r.maxLean + '°', r.downSec + '초', r.upSec + '초', r.cue ? CUES[r.cue] : '좋아요'];
+    cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === 6) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
     rows.appendChild(tr);
   }
   if (!s.reps.length) {
     const tr = document.createElement('tr'); const td = document.createElement('td');
-    td.colSpan = 6; td.textContent = '인식된 스쿼트가 없습니다.'; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
+    td.colSpan = 7; td.textContent = '인식된 스쿼트가 없습니다.'; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
     tr.appendChild(td); rows.appendChild(tr);
   }
   $('copyMsg').textContent = '';
@@ -408,7 +471,8 @@ $('btnCopy').addEventListener('click', async () => {
   const text = [
     `스쿼트 코치 결과 (${fromFile ? '영상 파일' : facing === 'user' ? '전면 카메라' : '후면 카메라'}, 모델 ${loadedModel}, ${delegate})`,
     `횟수 ${s.reps.length} · 추적 성공률 ${s.track}% · ${s.fps}fps · 정면으로 판정된 비율 ${s.front}%`,
-    ...s.reps.map((r) => `${r.n}회: 허벅지 ${r.minThigh}° 무릎 ${r.minKnee}° 상체 ${r.maxLean}° ${r.sec}초 → ${r.cue ? CUES[r.cue] : '좋아요'}`),
+    `템포 설정: 내려가기 ${tempo.down || '끔'} · 올라오기 ${tempo.up || '끔'}`,
+    ...s.reps.map((r) => `${r.n}회: 허벅지 ${r.minThigh}° 무릎 ${r.minKnee}° 상체 ${r.maxLean}° 내려감 ${r.downSec}초 올라옴 ${r.upSec}초 → ${r.cue ? CUES[r.cue] : '좋아요'}`),
   ].join('\n');
   try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '복사했습니다.'; }
   catch { $('copyMsg').textContent = text; }

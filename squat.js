@@ -19,6 +19,8 @@ export const CFG = {
   frontRatio: 0.45,     // 어깨 폭 / 몸통 길이가 이보다 크면 정면 촬영으로 본다
   readyFrames: 15,      // 선 자세로 이만큼 연속 추적되면 준비 완료
   smooth: 0.5,          // 각도 지수평활 계수 (1 이면 평활 없음)
+  ascendRise: 12,       // 가장 깊은 지점보다 무릎이 이만큼 펴지면 올라오기 시작으로 본다
+  upTolerance: 0.2,     // 올라오는 시간이 설정보다 이만큼(초) 짧은 것까지는 봐준다
 };
 
 const deg = (r) => (r * 180) / Math.PI;
@@ -33,7 +35,11 @@ export function angleAt(a, b, c) {
 }
 
 export class SquatAnalyzer {
-  constructor() { this.reset(); }
+  constructor() {
+    // 템포 설정(초). 0 이면 끔. down: 내려가기 시작 후 이 시간이 지나야 올라온다. up: 올라오는 데 걸려야 하는 최소 시간.
+    this.tempo = { down: 0, up: 0 };
+    this.reset();
+  }
 
   reset() {
     this.side = null;
@@ -48,10 +54,18 @@ export class SquatAnalyzer {
 
   // lm: 랜드마크 배열 또는 null(사람 없음). w,h: 영상 픽셀 크기. t: ms.
   // 반환: { tracked, front, side, knee, thigh, lean, phase, event }
-  //   event: null | {type:'ready'} | {type:'rep', rep}
+  //   event: null | {type:'ready'} | {type:'descend'} | {type:'go'} | {type:'early'} | {type:'rep', rep}
+  //     descend: 내려가기 시작. go: 설정한 내려가기 시간이 지남(올라와도 됨). early: 그 전에 올라오기 시작함.
   update(lm, w, h, t) {
     this.stats.frames++;
-    if (!lm) return { tracked: false, phase: this.phase, event: null };
+    // 내려가기 시간은 관절이 잠깐 가려져도 흘러가야 하므로 추적 여부와 상관없이 먼저 본다
+    let go = null;
+    const cur = this.rep;
+    if (this.phase === 'down' && this.tempo.down > 0 && !cur.go && !cur.early && t - cur.start >= this.tempo.down * 1000) {
+      cur.go = true;
+      go = { type: 'go' };
+    }
+    if (!lm) return { tracked: false, phase: this.phase, event: go };
 
     const vis = (k) => {
       const s = SIDES[k];
@@ -68,7 +82,7 @@ export class SquatAnalyzer {
     const lowerVis = Math.min(lm[S.hip].visibility, lm[S.knee].visibility, lm[S.ankle].visibility);
     if (lowerVis < CFG.minVisibility) {
       this.readyCount = 0;
-      return { tracked: false, side: this.side, phase: this.phase, event: null };
+      return { tracked: false, side: this.side, phase: this.phase, event: go };
     }
     this.stats.tracked++;
 
@@ -91,7 +105,7 @@ export class SquatAnalyzer {
       : raw;
     const { knee: k, thigh, lean } = this.s;
 
-    let event = null;
+    let event = go;
     if (this.phase === 'up') {
       if (!this.ready) {
         this.readyCount = k > CFG.upEnd ? this.readyCount + 1 : 0;
@@ -99,27 +113,40 @@ export class SquatAnalyzer {
       }
       if (k < CFG.downStart) {
         this.phase = 'down';
-        this.rep = { start: t, minKnee: k, minThigh: thigh, maxLean: lean };
+        this.rep = { start: t, bottomT: t, minKnee: k, minThigh: thigh, maxLean: lean, ascending: false, go: false, early: false };
+        event = { type: 'descend' };
       }
     } else {
       const r = this.rep;
-      r.minKnee = Math.min(r.minKnee, k);
+      // 바닥에서 버티는 동안의 미세한 흔들림은 내려가는 시간에 넣지 않는다
+      if (k < r.minKnee - 0.5) { r.bottomT = t; r.ascending = false; }
+      if (k < r.minKnee) r.minKnee = k;
+      if (k <= r.minKnee + 3) r.leaveT = t; // 바닥을 마지막으로 떠난 시각
+      if (!r.ascending && k > r.minKnee + CFG.ascendRise) {
+        r.ascending = true;
+        if (this.tempo.down > 0 && !r.go && !r.early) { r.early = true; event = { type: 'early' }; }
+      }
       r.minThigh = Math.min(r.minThigh, thigh);
       r.maxLean = Math.max(r.maxLean, lean);
       if (k > CFG.upEnd) {
         this.phase = 'up';
         this.rep = null;
         if (r.minKnee < CFG.minRepKnee) {
-          // 지적은 한 번에 하나만. 깊이가 먼저.
+          // 내려간 시간은 바닥에 닿을 때까지, 올라온 시간은 바닥을 떠난 때부터 (바닥에서 버틴 시간은 어느 쪽에도 넣지 않는다)
+          const downSec = (r.bottomT - r.start) / 1000, upSec = (t - (r.leaveT ?? r.bottomT)) / 1000;
+          // 지적은 한 번에 하나만. 너무 빨리 올라온 것 → 깊이 → 상체 → 올라오는 속도 순.
           let cue = null;
-          if (r.minThigh > CFG.depthThigh) cue = 'depth';
+          if (r.early) cue = 'fastDown';
+          else if (r.minThigh > CFG.depthThigh) cue = 'depth';
           else if (r.maxLean > CFG.maxLean) cue = 'lean';
+          else if (this.tempo.up > 0 && upSec < this.tempo.up - CFG.upTolerance) cue = 'fastUp';
           const rep = {
             n: this.reps.length + 1,
             minKnee: Math.round(r.minKnee),
             minThigh: Math.round(r.minThigh),
             maxLean: Math.round(r.maxLean),
-            sec: +((t - r.start) / 1000).toFixed(1),
+            downSec: +downSec.toFixed(1),
+            upSec: +upSec.toFixed(1),
             cue,
           };
           this.reps.push(rep);
