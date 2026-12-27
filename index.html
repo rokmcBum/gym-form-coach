@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>스쿼트 코치 프로토타입</title>
+<style>
+  :root { --bg:#0b0d10; --panel:#15191f; --line:#262c35; --text:#f2f4f7; --dim:#8b95a3; --ok:#3ddc84; --warn:#ffb020; --bad:#ff5a5f; --accent:#4da3ff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Noto Sans KR",sans-serif; overflow:hidden; }
+  button { font:inherit; color:inherit; border:0; border-radius:12px; padding:14px 16px; background:var(--panel); border:1px solid var(--line); cursor:pointer; }
+  button:disabled { opacity:.45; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#04121f; font-weight:700; }
+
+  #stage { position:fixed; inset:0; background:#000; }
+  #view { width:100%; height:100%; object-fit:contain; display:block; }
+  video { display:none; }
+
+  .hud { position:fixed; left:0; right:0; pointer-events:none; padding:0 16px; }
+  #top { top:calc(env(safe-area-inset-top) + 12px); display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+  #status { padding:8px 14px; border-radius:999px; background:rgba(0,0,0,.6); font-weight:600; font-size:15px; border:1px solid var(--line); }
+  #status.ok { color:var(--ok); border-color:var(--ok); }
+  #status.warn { color:var(--warn); border-color:var(--warn); }
+  #status.bad { color:var(--bad); border-color:var(--bad); }
+  #debug { font:12px/1.5 ui-monospace,Menlo,monospace; color:var(--dim); background:rgba(0,0,0,.55); padding:6px 10px; border-radius:8px; text-align:right; white-space:pre; }
+  #count { top:calc(env(safe-area-inset-top) + 64px); font-size:120px; font-weight:800; line-height:1; text-shadow:0 2px 16px rgba(0,0,0,.8); font-variant-numeric:tabular-nums; }
+  #cue { bottom:calc(env(safe-area-inset-bottom) + 96px); text-align:center; }
+  #cue span { display:inline-block; padding:12px 22px; border-radius:14px; font-size:26px; font-weight:800; background:rgba(0,0,0,.7); opacity:0; transition:opacity .2s; }
+  #cue span.show { opacity:1; }
+  #cue span.good { color:var(--ok); }
+  #cue span.fix { color:var(--warn); }
+
+  #bar { position:fixed; left:0; right:0; bottom:0; padding:12px 16px calc(env(safe-area-inset-bottom) + 12px); display:flex; gap:8px; background:linear-gradient(transparent, rgba(0,0,0,.85) 40%); }
+  #bar button { flex:1; font-size:15px; }
+
+  .sheet { position:fixed; inset:0; background:var(--bg); overflow-y:auto; padding:calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 28px); z-index:10; }
+  .sheet[hidden] { display:none; }
+  .wrap { max-width:520px; margin:0 auto; }
+  h1 { font-size:26px; margin:0 0 6px; }
+  h2 { font-size:15px; color:var(--dim); font-weight:600; margin:28px 0 10px; }
+  p.lead { color:var(--dim); margin:0 0 20px; line-height:1.6; }
+  ol.steps { margin:0; padding-left:20px; line-height:1.8; }
+  .row { display:flex; gap:8px; margin-top:10px; }
+  .row > * { flex:1; }
+  .seg { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:4px; }
+  .seg label { flex:1; text-align:center; padding:10px 6px; border-radius:9px; font-size:14px; cursor:pointer; }
+  .seg input { display:none; }
+  .seg input:checked + span { color:var(--accent); font-weight:700; }
+  .seg label:has(input:checked) { background:#0e2236; }
+  #loadMsg { color:var(--dim); font-size:14px; min-height:20px; margin-top:14px; }
+  #loadMsg.err { color:var(--bad); }
+
+  .tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .tile { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 10px; text-align:center; }
+  .tile b { display:block; font-size:26px; font-variant-numeric:tabular-nums; }
+  .tile small { color:var(--dim); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
+  th,td { padding:9px 6px; text-align:right; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  td.fix { color:var(--warn); } td.good { color:var(--ok); }
+  .note { color:var(--dim); font-size:13px; line-height:1.6; margin-top:14px; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="video" playsinline muted></video>
+  <canvas id="view"></canvas>
+</div>
+
+<div id="top" class="hud">
+  <div id="status">대기 중</div>
+  <div id="debug"></div>
+</div>
+<div id="count" class="hud">0</div>
+<div id="cue" class="hud"><span id="cueText"></span></div>
+
+<div id="bar">
+  <button id="btnFlip">카메라 전환</button>
+  <button id="btnReset">횟수 초기화</button>
+  <button id="btnStop" class="primary">끝내기</button>
+</div>
+
+<!-- 시작 화면 -->
+<div id="home" class="sheet">
+  <div class="wrap">
+    <h1>스쿼트 코치</h1>
+    <p class="lead">카메라로 스쿼트 횟수를 세고, 한 번 끝날 때마다 자세를 음성으로 알려주는 프로토타입입니다. 영상은 폰 밖으로 나가지 않습니다.</p>
+
+    <h2>찍는 법</h2>
+    <ol class="steps">
+      <li>폰을 <b>옆쪽</b> 2~3m 거리에 세워 둡니다. 바닥에 기대 놓아도 됩니다.</li>
+      <li>머리부터 발까지 화면에 들어오게 섭니다.</li>
+      <li>"준비 완료" 소리가 나면 시작합니다.</li>
+    </ol>
+
+    <h2>인식 모델</h2>
+    <div class="seg">
+      <label><input type="radio" name="model" value="full" checked><span>정확 (권장)</span></label>
+      <label><input type="radio" name="model" value="lite"><span>빠름</span></label>
+      <label><input type="radio" name="model" value="heavy"><span>최고 정확 (느림)</span></label>
+    </div>
+
+    <div class="row">
+      <button id="btnStart" class="primary" disabled>카메라로 시작</button>
+    </div>
+    <div class="row">
+      <button id="btnFile" disabled>찍어 둔 영상으로 분석</button>
+      <input id="file" type="file" accept="video/*" hidden>
+    </div>
+    <div id="loadMsg">인식 모델을 불러오는 중…</div>
+  </div>
+</div>
+
+<!-- 결과 화면 -->
+<div id="result" class="sheet" hidden>
+  <div class="wrap">
+    <h1>세트 결과</h1>
+    <div class="tiles" style="margin-top:18px">
+      <div class="tile"><b id="rReps">0</b><small>횟수</small></div>
+      <div class="tile"><b id="rTrack">–</b><small>관절 추적 성공률</small></div>
+      <div class="tile"><b id="rFps">–</b><small>초당 처리 프레임</small></div>
+    </div>
+    <h2>회차별 기록</h2>
+    <table>
+      <thead><tr><th>회</th><th>허벅지 각도</th><th>무릎 최소</th><th>상체 숙임</th><th>시간</th><th>판정</th></tr></thead>
+      <tbody id="rRows"></tbody>
+    </table>
+    <p class="note">허벅지 각도는 가장 깊이 내려갔을 때 허벅지가 수평보다 몇 도 위였는지입니다. 0 이하면 수평 아래까지 내려간 것입니다. 추적 성공률은 엉덩이·무릎·발목이 모두 잡힌 프레임의 비율입니다.</p>
+    <div class="row">
+      <button id="btnCopy">결과 복사</button>
+      <button id="btnAgain" class="primary">다시 하기</button>
+    </div>
+    <div id="copyMsg" class="note"></div>
+  </div>
+</div>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/vision_bundle.mjs';
+import { SquatAnalyzer, CFG } from './squat.js';
+
+const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
+const MODEL = (m) => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
+const CUES = { depth: '더 깊이', lean: '가슴 들어' };
+const NUM = ['', '하나', '둘', '셋', '넷', '다섯', '여섯', '일곱', '여덟', '아홉', '열', '열하나', '열둘', '열셋', '열넷', '열다섯', '열여섯', '열일곱', '열여덟', '열아홉', '스물'];
+// 뼈대 그릴 때 잇는 관절 쌍
+const BONES = [[11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [11, 13], [13, 15], [12, 14], [14, 16], [27, 31], [28, 32]];
+const SIDE_BONES = { L: [[11, 23], [23, 25], [25, 27]], R: [[12, 24], [24, 26], [26, 28]] };
+
+const $ = (id) => document.getElementById(id);
+const video = $('video'), canvas = $('view'), ctx = canvas.getContext('2d');
+
+let vision = null, landmarker = null, loadedModel = null, delegate = 'GPU';
+let analyzer = new SquatAnalyzer();
+let running = false, raf = 0, stream = null, facing = 'environment', fromFile = false;
+let lastVideoTime = -1, lock = null, lostSince = 0, wake = null;
+let fps = { n: 0, t0: 0, cur: 0, sum: 0, cnt: 0 };
+
+// ---------- 모델 ----------
+async function loadModel(name) {
+  if (landmarker && loadedModel === name) return;
+  $('btnStart').disabled = $('btnFile').disabled = true;
+  setLoad('인식 모델을 불러오는 중…');
+  try {
+    vision ??= await FilesetResolver.forVisionTasks(WASM);
+    landmarker?.close();
+    landmarker = null;
+    const make = (d) => PoseLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: MODEL(name), delegate: d },
+      runningMode: 'VIDEO',
+      numPoses: 2, // 뒤에 지나가는 사람과 구분하려고 두 명까지 잡는다
+    });
+    try { landmarker = await make('GPU'); delegate = 'GPU'; }
+    catch { landmarker = await make('CPU'); delegate = 'CPU'; }
+    loadedModel = name;
+    setLoad(`준비됐습니다 (${delegate})`);
+    $('btnStart').disabled = $('btnFile').disabled = false;
+  } catch (e) {
+    console.error(e);
+    setLoad('모델을 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침해 주세요.', true);
+  }
+}
+function setLoad(msg, err = false) { $('loadMsg').textContent = msg; $('loadMsg').classList.toggle('err', err); }
+const pickedModel = () => document.querySelector('input[name=model]:checked').value;
+document.querySelectorAll('input[name=model]').forEach((r) => r.addEventListener('change', () => loadModel(pickedModel())));
+
+// ---------- 음성 ----------
+function say(text) {
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ko-KR'; u.rate = 1.15;
+    speechSynthesis.speak(u);
+  } catch {}
+}
+let cueTimer = 0;
+function showCue(text, kind) {
+  const el = $('cueText');
+  el.textContent = text; el.className = 'show ' + kind;
+  clearTimeout(cueTimer);
+  cueTimer = setTimeout(() => (el.className = kind), 1800);
+}
+function setStatus(text, kind = '') { const el = $('status'); if (el.textContent !== text) el.textContent = text; el.className = kind; }
+
+// ---------- 시작 / 종료 ----------
+async function openCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+}
+
+async function begin() {
+  analyzer = new SquatAnalyzer();
+  lock = null; lostSince = 0; lastVideoTime = -1;
+  fps = { n: 0, t0: performance.now(), cur: 0, sum: 0, cnt: 0 };
+  $('count').textContent = '0';
+  $('cueText').className = '';
+  $('home').hidden = true; $('result').hidden = true;
+  $('btnFlip').hidden = fromFile;
+  running = true;
+  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+  loop();
+}
+
+$('btnStart').addEventListener('click', async () => {
+  say('카메라를 켭니다'); // 첫 소리를 버튼 누를 때 내야 이후 음성이 막히지 않는다
+  fromFile = false;
+  try { await openCamera(); await begin(); }
+  catch (e) {
+    console.error(e);
+    setLoad(location.protocol === 'https:' || location.hostname === 'localhost'
+      ? '카메라를 열 수 없습니다. 브라우저 설정에서 카메라 권한을 허용해 주세요.'
+      : '카메라는 https 주소에서만 켤 수 있습니다.', true);
+  }
+});
+
+$('btnFile').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  say('영상을 분석합니다');
+  fromFile = true;
+  stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  video.srcObject = null;
+  video.src = URL.createObjectURL(f);
+  video.loop = false;
+  video.onended = () => finish();
+  await video.play();
+  await begin();
+  e.target.value = '';
+});
+
+$('btnFlip').addEventListener('click', async () => {
+  facing = facing === 'environment' ? 'user' : 'environment';
+  lock = null;
+  try { await openCamera(); } catch (e) { console.error(e); }
+});
+$('btnReset').addEventListener('click', () => {
+  const st = analyzer.stats; analyzer.reset(); analyzer.stats = st;
+  $('count').textContent = '0';
+});
+$('btnStop').addEventListener('click', () => finish());
+$('btnAgain').addEventListener('click', () => { $('result').hidden = true; $('home').hidden = false; });
+
+function finish() {
+  if (!running) return;
+  running = false;
+  cancelAnimationFrame(raf);
+  video.pause();
+  stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  wake?.release?.(); wake = null;
+  speechSynthesis.cancel();
+  showResult();
+}
+
+// ---------- 매 프레임 ----------
+const hipMid = (lm) => ({ x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 });
+const bodyHeight = (lm) => { let lo = 1, hi = 0; for (const p of lm) { if (p.y < lo) lo = p.y; if (p.y > hi) hi = p.y; } return hi - lo; };
+
+// 처음엔 가장 크게 보이는 사람을 잡고, 그 뒤로는 그 사람만 따라간다
+function pickPerson(poses, now) {
+  if (!poses.length) { if (!lostSince) lostSince = now; if (now - lostSince > 3000) lock = null; return null; }
+  let best = null;
+  if (!lock) {
+    best = poses.reduce((a, b) => (bodyHeight(a) >= bodyHeight(b) ? a : b));
+  } else {
+    let bd = Infinity;
+    for (const p of poses) { const m = hipMid(p); const d = Math.hypot(m.x - lock.x, m.y - lock.y); if (d < bd) { bd = d; best = p; } }
+    if (bd > 0.2) { // 원래 사람이 가려지고 다른 사람만 보이는 경우
+      if (!lostSince) lostSince = now;
+      if (now - lostSince > 3000) lock = null;
+      return null;
+    }
+  }
+  lostSince = 0;
+  lock = hipMid(best);
+  return best;
+}
+
+function loop() {
+  if (!running) return;
+  raf = requestAnimationFrame(loop);
+  if (video.readyState < 2 || video.currentTime === lastVideoTime || !video.videoWidth) return;
+  lastVideoTime = video.currentTime;
+  const now = performance.now();
+  const w = video.videoWidth, h = video.videoHeight;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+
+  let poses = [];
+  try { poses = landmarker.detectForVideo(video, now).landmarks ?? []; } catch (e) { console.error(e); }
+  const lm = pickPerson(poses, now);
+  const r = analyzer.update(lm, w, h, now);
+
+  draw(lm, r, w, h);
+
+  if (r.event?.type === 'ready') { say('준비 완료'); showCue('준비 완료', 'good'); }
+  if (r.event?.type === 'rep') {
+    const { n, cue } = r.event.rep;
+    $('count').textContent = n;
+    const num = NUM[n] ?? String(n);
+    if (cue) { say(`${num}. ${CUES[cue]}`); showCue(CUES[cue], 'fix'); }
+    else { say(num); showCue('좋아요', 'good'); }
+  }
+
+  if (!lm) setStatus('사람이 안 보여요', 'bad');
+  else if (!r.tracked) setStatus('하체가 가려졌어요', 'bad');
+  else if (r.front) setStatus('옆에서 찍어 주세요', 'warn');
+  else if (!analyzer.ready) setStatus('전신이 보이게 서 주세요', 'warn');
+  else setStatus(r.phase === 'down' ? '내려가는 중' : '추적 중', 'ok');
+
+  fps.n++;
+  if (now - fps.t0 >= 1000) {
+    fps.cur = Math.round((fps.n * 1000) / (now - fps.t0));
+    fps.sum += fps.cur; fps.cnt++; fps.n = 0; fps.t0 = now;
+  }
+  const st = analyzer.stats;
+  $('debug').textContent =
+    `${fps.cur} fps · ${delegate}\n` +
+    `추적 ${st.frames ? Math.round((st.tracked / st.frames) * 100) : 0}%\n` +
+    (r.tracked ? `무릎 ${Math.round(r.knee)}°\n허벅지 ${Math.round(r.thigh)}°\n상체 ${Math.round(r.lean)}°` : '–');
+}
+
+function draw(lm, r, w, h) {
+  const mirror = !fromFile && facing === 'user';
+  ctx.save();
+  if (mirror) { ctx.translate(w, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(video, 0, 0, w, h);
+  if (lm) {
+    const u = Math.max(w, h) / 320; // 선 굵기 단위
+    const line = (pairs, color, width) => {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+      for (const [a, b] of pairs) {
+        if (lm[a].visibility < 0.3 || lm[b].visibility < 0.3) continue;
+        ctx.beginPath(); ctx.moveTo(lm[a].x * w, lm[a].y * h); ctx.lineTo(lm[b].x * w, lm[b].y * h); ctx.stroke();
+      }
+    };
+    line(BONES, 'rgba(255,255,255,.45)', u);
+    if (r.side) {
+      const color = !r.tracked ? '#ff5a5f' : r.thigh <= CFG.depthThigh ? '#3ddc84' : '#4da3ff';
+      line(SIDE_BONES[r.side], color, u * 2.2);
+      ctx.fillStyle = color;
+      for (const i of new Set(SIDE_BONES[r.side].flat())) {
+        ctx.beginPath(); ctx.arc(lm[i].x * w, lm[i].y * h, u * 2.4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- 결과 ----------
+function summary() {
+  const st = analyzer.stats;
+  return {
+    reps: analyzer.reps,
+    track: st.frames ? Math.round((st.tracked / st.frames) * 100) : 0,
+    front: st.tracked ? Math.round((st.front / st.tracked) * 100) : 0,
+    fps: fps.cnt ? Math.round(fps.sum / fps.cnt) : fps.cur,
+  };
+}
+function showResult() {
+  const s = summary();
+  $('rReps').textContent = s.reps.length;
+  $('rTrack').textContent = s.track + '%';
+  $('rFps').textContent = s.fps || '–';
+  const rows = $('rRows');
+  rows.replaceChildren();
+  for (const r of s.reps) {
+    const tr = document.createElement('tr');
+    const cells = [r.n, r.minThigh + '°', r.minKnee + '°', r.maxLean + '°', r.sec + '초', r.cue ? CUES[r.cue] : '좋아요'];
+    cells.forEach((c, i) => { const td = document.createElement('td'); td.textContent = c; if (i === 5) td.className = r.cue ? 'fix' : 'good'; tr.appendChild(td); });
+    rows.appendChild(tr);
+  }
+  if (!s.reps.length) {
+    const tr = document.createElement('tr'); const td = document.createElement('td');
+    td.colSpan = 6; td.textContent = '인식된 스쿼트가 없습니다.'; td.style.textAlign = 'center'; td.style.color = 'var(--dim)';
+    tr.appendChild(td); rows.appendChild(tr);
+  }
+  $('copyMsg').textContent = '';
+  $('result').hidden = false;
+}
+$('btnCopy').addEventListener('click', async () => {
+  const s = summary();
+  const text = [
+    `스쿼트 코치 결과 (${fromFile ? '영상 파일' : facing === 'user' ? '전면 카메라' : '후면 카메라'}, 모델 ${loadedModel}, ${delegate})`,
+    `횟수 ${s.reps.length} · 추적 성공률 ${s.track}% · ${s.fps}fps · 정면으로 판정된 비율 ${s.front}%`,
+    ...s.reps.map((r) => `${r.n}회: 허벅지 ${r.minThigh}° 무릎 ${r.minKnee}° 상체 ${r.maxLean}° ${r.sec}초 → ${r.cue ? CUES[r.cue] : '좋아요'}`),
+  ].join('\n');
+  try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '복사했습니다.'; }
+  catch { $('copyMsg').textContent = text; }
+});
+
+document.addEventListener('visibilitychange', async () => {
+  if (running && document.visibilityState === 'visible') { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+});
+
+loadModel(pickedModel());
+</script>
+</body>
+</html>
